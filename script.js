@@ -296,6 +296,14 @@
     rails: [],
     nodes: [],
     predatorAlerts: [],
+    conflictState: {
+      active: false,
+      railId: null,
+      nodeIds: [],
+      message: "",
+      remaining: 0,
+      penaltyCooldown: 0,
+    },
     hypsometer: {
       minMeters: 1000,
       maxMeters: 3400,
@@ -624,6 +632,54 @@
     game.statusMessage = `Shifted pigment to ${pigment.label} (${pigment.keyHint}).`;
   }
 
+  function findRailPigmentConflict(railId, candidatePigmentId, excludeNodeId = null) {
+    if (!railId || !candidatePigmentId) return null;
+    for (const other of game.nodes) {
+      if (other.id === excludeNodeId) continue;
+      if (other.railId === railId && other.pigmentId === candidatePigmentId) {
+        return other;
+      }
+    }
+    return null;
+  }
+
+  function triggerConflictHighlight(railId, nodeIds, message, duration = 2.6) {
+    game.conflictState = {
+      ...game.conflictState,
+      active: true,
+      railId,
+      nodeIds,
+      message,
+      remaining: duration,
+    };
+    game.statusMessage = message;
+  }
+
+  function validateAllRailSafety() {
+    for (const rail of game.rails) {
+      const seen = new Map();
+      for (const node of game.nodes) {
+        if (node.railId !== rail.id) continue;
+        if (seen.has(node.pigmentId)) {
+          const other = seen.get(node.pigmentId);
+          triggerConflictHighlight(
+            rail.id,
+            [other.id, node.id],
+            `SAFETY VIOLATION: ${other.label} & ${node.label} share ${PIGMENT_STATES[node.pigmentId].label} on the same rail!`,
+            2.5
+          );
+          if (game.conflictState.penaltyCooldown <= 0) {
+            game.resources.integrity = Math.max(0, game.resources.integrity - 12);
+            game.conflictState.penaltyCooldown = 2.0;
+          }
+          return false;
+        }
+        seen.set(node.pigmentId, node);
+      }
+    }
+    return true;
+  }
+
   function validatePigmentShift(node, targetPigmentId) {
     if (!node) {
       return { ok: false, reason: "No node selected." };
@@ -642,6 +698,16 @@
     }
     if (node.pigmentId === targetPigmentId) {
       return { ok: false, reason: `${node.label} is already ${PIGMENT_STATES[targetPigmentId].label}.` };
+    }
+    // Central safety rule: no two nodes with identical pigment on the same rail
+    const conflict = findRailPigmentConflict(node.railId, targetPigmentId, node.id);
+    if (conflict) {
+      triggerConflictHighlight(
+        node.railId,
+        [node.id, conflict.id],
+        `BLOCKED: ${conflict.label} already holds ${PIGMENT_STATES[targetPigmentId].label} on this rail!`
+      );
+      return { ok: false, reason: `${conflict.label} already holds ${PIGMENT_STATES[targetPigmentId].label} on this rail.` };
     }
     if (game.resources.pigment < SHIFT_CONFIG.resourceCost) {
       return {
@@ -1094,6 +1160,20 @@
 
     updateHypsometerState(dt);
 
+    // Update safety conflict highlight timers & re-validate rail occupancy
+    if (game.conflictState.penaltyCooldown > 0) {
+      game.conflictState.penaltyCooldown = Math.max(0, game.conflictState.penaltyCooldown - dt);
+    }
+    if (game.conflictState.active) {
+      game.conflictState.remaining -= dt;
+      if (game.conflictState.remaining <= 0) {
+        game.conflictState.active = false;
+        game.conflictState.railId = null;
+        game.conflictState.nodeIds = [];
+      }
+    }
+    validateAllRailSafety();
+
     // Gentle passive boil recharge when the selected node is on a safe shaft
     const activeNode = game.nodes[game.selectedNodeIndex];
     const onAlertedShaft = activeNode && game.predatorAlerts.some((a) => a.active && a.shaftId === activeNode.shaftId);
@@ -1481,14 +1561,17 @@
       ctx.fillText(`${shaft.altitudeMeters}m`, shaft.x + shaft.width / 2, shaft.bottomY - 14);
     }
 
-    // Rails
+    // Rails (highlight any rail flagged by safety conflict)
     ctx.save();
     for (const rail of game.rails) {
+      const isConflictRail = game.conflictState.active && game.conflictState.railId === rail.id;
       ctx.beginPath();
       ctx.moveTo(rail.fromX, rail.fromY);
       ctx.lineTo(rail.toX, rail.toY);
-      ctx.lineWidth = rail.orientation === "vertical" ? 6 : 4;
-      ctx.strokeStyle = rail.orientation === "vertical"
+      ctx.lineWidth = isConflictRail ? 10 : rail.orientation === "vertical" ? 6 : 4;
+      ctx.strokeStyle = isConflictRail
+        ? `rgba(251, 113, 133, ${0.55 + 0.35 * Math.sin(game.time * 12)})`
+        : rail.orientation === "vertical"
         ? "rgba(212, 175, 55, 0.26)"
         : "rgba(94, 234, 212, 0.22)";
       ctx.stroke();
@@ -1500,6 +1583,17 @@
       const pigment = PIGMENT_STATES[node.pigmentId];
       const pulse = 1 + 0.06 * Math.sin(game.time * 3 + node.x * 0.01);
       const r = node.radius * (node.hovered ? 1.1 : node.selected ? pulse * 1.06 : 1);
+      const isConflictNode = game.conflictState.active && game.conflictState.nodeIds.includes(node.id);
+
+      if (isConflictNode) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + 17 + Math.sin(game.time * 14) * 3, 0, Math.PI * 2);
+        ctx.strokeStyle = "#fb7185";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // Obvious selection reticle around active node
       if (node.selected) {
@@ -1831,21 +1925,36 @@
     const pillH = 38;
     const pillGap = 12;
 
+    const activeNodeForPreview = game.nodes[game.selectedNodeIndex];
     PIGMENT_ORDER.forEach((pid, i) => {
       const p = PIGMENT_STATES[pid];
       const px = pillStartX + i * (pillW + pillGap);
       const active = game.activePigmentId === pid;
+      const wouldConflict =
+        activeNodeForPreview &&
+        activeNodeForPreview.pigmentId !== pid &&
+        Boolean(findRailPigmentConflict(activeNodeForPreview.railId, pid, activeNodeForPreview.id));
+
       drawRoundedRect(px, pillY, pillW, pillH, 8);
-      ctx.fillStyle = active ? p.bgTint : "rgba(255,255,255,0.04)";
+      ctx.fillStyle = active
+        ? p.bgTint
+        : wouldConflict
+        ? "rgba(159, 18, 57, 0.22)"
+        : "rgba(255,255,255,0.04)";
       ctx.fill();
-      ctx.lineWidth = active ? 2 : 1;
-      ctx.strokeStyle = active ? p.primary : "rgba(255,255,255,0.16)";
+      ctx.lineWidth = active ? 2 : wouldConflict ? 1.5 : 1;
+      ctx.strokeStyle = active
+        ? p.primary
+        : wouldConflict
+        ? "rgba(251, 113, 133, 0.85)"
+        : "rgba(255,255,255,0.16)";
       ctx.stroke();
 
-      ctx.fillStyle = active ? "#ffffff" : "#c7dad5";
+      ctx.fillStyle = active ? "#ffffff" : wouldConflict ? "#fecdd3" : "#c7dad5";
       ctx.font = "600 12px 'Segoe UI', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(`${p.keyHint} · ${p.label}`, px + pillW / 2, pillY + pillH / 2 + 1);
+      const label = wouldConflict ? `⚠ ${p.label}` : `${p.keyHint} · ${p.label}`;
+      ctx.fillText(label, px + pillW / 2, pillY + pillH / 2 + 1);
     });
 
     // Previous → New state badge on the left of the bottom HUD
