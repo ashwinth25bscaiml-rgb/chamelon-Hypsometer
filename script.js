@@ -66,6 +66,12 @@
 
   const PIGMENT_ORDER = ["VERDANT", "AMBER", "COBALT", "CRIMSON"];
 
+  const SHIFT_CONFIG = Object.freeze({
+    resourceCost: 8,         // Pigment resource consumed per shift
+    chargeGain: 0.2,         // Charge added to node on successful shift
+    animationDuration: 0.38, // Seconds for shift ripple animation
+  });
+
   // ---------------------------------------------------------------------------
   // Reusable Data Structure Factories
   // ---------------------------------------------------------------------------
@@ -152,6 +158,13 @@
       movementStatus,    // "idle" | "moving" | "locked"
       resourceValue,     // Resource yield when synced/collected
       charge: 0.5,       // Normalized 0..1 charge state
+      shiftAnim: {
+        active: false,
+        elapsed: 0,
+        duration: SHIFT_CONFIG.animationDuration,
+        fromPigmentId: pigmentId,
+        toPigmentId: pigmentId,
+      },
       hovered: false,
       selected: false,
     };
@@ -244,6 +257,7 @@
     rafId: null,
     activePigmentId: "VERDANT",
     selectedNodeIndex: 0,
+    lastShift: null, // { nodeLabel, fromId, toId, cost }
     statusMessage: "Ready. Select a shaft node or press 1–4 to shift pigment.",
     resources: createResources(),
     shafts: [],
@@ -569,6 +583,80 @@
     game.statusMessage = `Shifted pigment to ${pigment.label} (${pigment.keyHint}).`;
   }
 
+  function validatePigmentShift(node, targetPigmentId) {
+    if (!node) {
+      return { ok: false, reason: "No node selected." };
+    }
+    if (!PIGMENT_STATES[targetPigmentId]) {
+      return { ok: false, reason: "Invalid pigment state." };
+    }
+    if (node.movementStatus === "locked") {
+      return { ok: false, reason: `${node.label} is LOCKED and cannot shift.` };
+    }
+    if (node.movementStatus === "moving") {
+      return { ok: false, reason: `${node.label} is moving. Wait until idle.` };
+    }
+    if (node.shiftAnim && node.shiftAnim.active) {
+      return { ok: false, reason: `${node.label} is mid-shift.` };
+    }
+    if (node.pigmentId === targetPigmentId) {
+      return { ok: false, reason: `${node.label} is already ${PIGMENT_STATES[targetPigmentId].label}.` };
+    }
+    if (game.resources.pigment < SHIFT_CONFIG.resourceCost) {
+      return {
+        ok: false,
+        reason: `Need ${SHIFT_CONFIG.resourceCost}% pigment to shift (have ${Math.round(game.resources.pigment)}%).`,
+      };
+    }
+    return { ok: true, reason: "" };
+  }
+
+  function shiftSelectedNodePigment(targetPigmentId) {
+    const node = game.nodes[game.selectedNodeIndex];
+    const check = validatePigmentShift(node, targetPigmentId);
+    if (!check.ok) {
+      game.statusMessage = `Shift blocked: ${check.reason}`;
+      return false;
+    }
+
+    const fromId = node.pigmentId;
+    const fromLabel = PIGMENT_STATES[fromId].label;
+    const toLabel = PIGMENT_STATES[targetPigmentId].label;
+
+    // Consume configurable resource cost & update state
+    game.resources.pigment = Math.max(0, game.resources.pigment - SHIFT_CONFIG.resourceCost);
+    node.pigmentId = targetPigmentId;
+    node.charge = Math.min(1, node.charge + SHIFT_CONFIG.chargeGain);
+    node.shiftAnim = {
+      active: true,
+      elapsed: 0,
+      duration: SHIFT_CONFIG.animationDuration,
+      fromPigmentId: fromId,
+      toPigmentId: targetPigmentId,
+    };
+
+    game.activePigmentId = targetPigmentId;
+    game.lastShift = {
+      nodeLabel: node.label,
+      fromId,
+      toId: targetPigmentId,
+      cost: SHIFT_CONFIG.resourceCost,
+    };
+
+    // Update hypsometer immediately for responsive feedback
+    updateHypsometerState(0.016);
+    game.statusMessage = `Shifted ${node.label}: ${fromLabel} → ${toLabel} (-${SHIFT_CONFIG.resourceCost}% pigment)`;
+    return true;
+  }
+
+  function cycleSelectedNodePigment() {
+    const node = game.nodes[game.selectedNodeIndex];
+    if (!node) return false;
+    const currentIdx = PIGMENT_ORDER.indexOf(node.pigmentId);
+    const nextPigmentId = PIGMENT_ORDER[(currentIdx + 1) % PIGMENT_ORDER.length];
+    return shiftSelectedNodePigment(nextPigmentId);
+  }
+
   function getNodeElevation(node) {
     const shaft = game.shafts.find((s) => s.id === node.shaftId);
     const base = shaft ? shaft.altitudeMeters : 1200;
@@ -709,10 +797,11 @@
 
     // Active play controls
     if (game.state === GAME_STATES.PLAYING) {
-      if (key === "1") setPigmentState("VERDANT");
-      if (key === "2") setPigmentState("AMBER");
-      if (key === "3") setPigmentState("COBALT");
-      if (key === "4") setPigmentState("CRIMSON");
+      if (key === "1") shiftSelectedNodePigment("VERDANT");
+      if (key === "2") shiftSelectedNodePigment("AMBER");
+      if (key === "3") shiftSelectedNodePigment("COBALT");
+      if (key === "4") shiftSelectedNodePigment("CRIMSON");
+      if (key === "e" || key === "c") cycleSelectedNodePigment();
 
       if (key === "arrowright" || key === "d") selectNode(game.selectedNodeIndex + 3);
       if (key === "arrowleft" || key === "a") selectNode(game.selectedNodeIndex - 3);
@@ -790,7 +879,7 @@
       for (let i = 0; i < PIGMENT_ORDER.length; i++) {
         const px = pillStartX + i * (pillW + pillGap);
         if (pointInRect(pos.x, pos.y, { x: px, y: pillY, width: pillW, height: pillH })) {
-          setPigmentState(PIGMENT_ORDER[i]);
+          shiftSelectedNodePigment(PIGMENT_ORDER[i]);
           return;
         }
       }
@@ -839,10 +928,18 @@
 
     updateHypsometerState(dt);
 
-    // Gentle placeholder pulsing on node charges & predator alert timer
+    // Gentle placeholder pulsing on node charges & shift animations
     for (const node of game.nodes) {
       const target = node.selected ? 0.85 : 0.45 + 0.15 * Math.sin(game.time * 1.8 + node.x * 0.02);
       node.charge += (target - node.charge) * Math.min(1, dt * 1.5);
+
+      if (node.shiftAnim && node.shiftAnim.active) {
+        node.shiftAnim.elapsed += dt;
+        if (node.shiftAnim.elapsed >= node.shiftAnim.duration) {
+          node.shiftAnim.active = false;
+          node.shiftAnim.elapsed = 0;
+        }
+      }
     }
 
     // Cycle predator alert timer cleanly
@@ -1271,6 +1368,27 @@
       ctx.fillStyle = pigment.primary;
       ctx.font = "700 8px 'Segoe UI', sans-serif";
       ctx.fillText(symbol, node.x, node.y + 11);
+
+      // Short pigment-shift ripple animation (previous → new pigment)
+      if (node.shiftAnim && node.shiftAnim.active) {
+        const t = node.shiftAnim.elapsed / node.shiftAnim.duration;
+        const fromColor = PIGMENT_STATES[node.shiftAnim.fromPigmentId].primary;
+        const toColor = PIGMENT_STATES[node.shiftAnim.toPigmentId].primary;
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + 4 + t * 28, 0, Math.PI * 2);
+        ctx.strokeStyle = fromColor;
+        ctx.lineWidth = 4 * (1 - t) + 1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r + t * 14, 0, Math.PI * 2);
+        ctx.strokeStyle = toColor;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
   }
 
@@ -1543,6 +1661,38 @@
       ctx.textAlign = "center";
       ctx.fillText(`${p.keyHint} · ${p.label}`, px + pillW / 2, pillY + pillH / 2 + 1);
     });
+
+    // Previous → New state badge on the left of the bottom HUD
+    drawRoundedRect(24, 638, 360, 42, 8);
+    ctx.fillStyle = "rgba(12, 26, 32, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(212, 175, 55, 0.28)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    if (game.lastShift) {
+      const fromP = PIGMENT_STATES[game.lastShift.fromId];
+      const toP = PIGMENT_STATES[game.lastShift.toId];
+      ctx.fillStyle = "rgba(180, 206, 200, 0.72)";
+      ctx.font = "600 10px 'Segoe UI', sans-serif";
+      ctx.fillText(`LAST SHIFT • ${game.lastShift.nodeLabel}`, 38, 650);
+
+      ctx.fillStyle = fromP.primary;
+      ctx.font = "700 12px 'Segoe UI', sans-serif";
+      ctx.fillText(fromP.label, 38, 668);
+
+      ctx.fillStyle = "#e6f0ed";
+      ctx.fillText("→", 112, 668);
+
+      ctx.fillStyle = toP.primary;
+      ctx.fillText(`${toP.label} (-${game.lastShift.cost}%)`, 134, 668);
+    } else {
+      ctx.fillStyle = "rgba(180, 206, 200, 0.72)";
+      ctx.font = "600 11px 'Segoe UI', sans-serif";
+      ctx.fillText("LAST SHIFT • None yet (Press 1–4 or E to cycle)", 38, 659);
+    }
 
     // Status message
     ctx.fillStyle = "rgba(215, 232, 228, 0.85)";
