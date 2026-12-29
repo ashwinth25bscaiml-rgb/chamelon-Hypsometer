@@ -82,6 +82,13 @@
     safeRechargeRate: 3.2,   // Passive boil recharge/sec when on a safe shaft
   });
 
+  const PREDATOR_CONFIG = Object.freeze({
+    hiddenDuration: 5.5,
+    warningDuration: 2.8,
+    activeDuration: 4.2,
+    activeCostMultiplier: 1.5, // Resource cost surcharge on watched shafts during active window
+  });
+
   // ---------------------------------------------------------------------------
   // Reusable Data Structure Factories
   // ---------------------------------------------------------------------------
@@ -296,6 +303,7 @@
     rails: [],
     nodes: [],
     predatorAlerts: [],
+    predatorEyes: [],
     conflictState: {
       active: false,
       railId: null,
@@ -448,6 +456,49 @@
     game.environment = { leaves, flowers, branches, vines, sapPools, spores, fireflies };
   }
 
+  function buildPredatorEyes() {
+    const specs = [
+      { id: "eye_a", shaftId: "shaft_a", x: 96, y: 248, initialState: "hidden", timer: 4.0 },
+      { id: "eye_b", shaftId: "shaft_b", x: 356, y: 382, initialState: "warning", timer: 2.4 },
+      { id: "eye_c", shaftId: "shaft_c", x: 616, y: 266, initialState: "hidden", timer: 6.2 },
+      { id: "eye_d", shaftId: "shaft_d", x: 876, y: 422, initialState: "hidden", timer: 8.5 },
+    ];
+    game.predatorEyes = specs.map((s) => ({
+      ...s,
+      state: s.initialState, // "hidden" | "warning" | "active"
+      duration:
+        s.initialState === "warning"
+          ? PREDATOR_CONFIG.warningDuration
+          : PREDATOR_CONFIG.hiddenDuration,
+      remaining: s.timer,
+    }));
+  }
+
+  function isShaftUnderPredatorWatch(shaftId) {
+    return game.predatorEyes.some((e) => e.shaftId === shaftId && e.state === "active");
+  }
+
+  function updatePredatorEyes(dt) {
+    for (const eye of game.predatorEyes) {
+      eye.remaining -= dt;
+      if (eye.remaining > 0) continue;
+
+      if (eye.state === "hidden") {
+        eye.state = "warning";
+        eye.duration = PREDATOR_CONFIG.warningDuration;
+        eye.remaining = PREDATOR_CONFIG.warningDuration;
+      } else if (eye.state === "warning") {
+        eye.state = "active";
+        eye.duration = PREDATOR_CONFIG.activeDuration;
+        eye.remaining = PREDATOR_CONFIG.activeDuration;
+      } else {
+        eye.state = "hidden";
+        eye.duration = PREDATOR_CONFIG.hiddenDuration;
+        eye.remaining = PREDATOR_CONFIG.hiddenDuration;
+      }
+    }
+  }
+
   function updateJungleEnvironment(dt) {
     const env = game.environment;
     const w = GAME_META.virtualWidth;
@@ -596,6 +647,7 @@
     ];
 
     buildJungleEnvironment();
+    buildPredatorEyes();
   }
 
   function resetRunState() {
@@ -730,8 +782,14 @@
     const fromLabel = PIGMENT_STATES[fromId].label;
     const toLabel = PIGMENT_STATES[targetPigmentId].label;
 
-    // Consume configurable resource cost & update state
-    game.resources.pigment = Math.max(0, game.resources.pigment - SHIFT_CONFIG.resourceCost);
+    // Consume configurable resource cost (with predator-watch surcharge if active)
+    const watched = isShaftUnderPredatorWatch(node.shaftId);
+    const effectiveCost = watched
+      ? Math.ceil(SHIFT_CONFIG.resourceCost * PREDATOR_CONFIG.activeCostMultiplier)
+      : SHIFT_CONFIG.resourceCost;
+    if (!consumeBoilEnergy(effectiveCost, watched ? "watched pigment shift" : "pigment shift")) {
+      return false;
+    }
     node.pigmentId = targetPigmentId;
     node.charge = Math.min(1, node.charge + SHIFT_CONFIG.chargeGain);
     node.shiftAnim = {
@@ -747,12 +805,12 @@
       nodeLabel: node.label,
       fromId,
       toId: targetPigmentId,
-      cost: SHIFT_CONFIG.resourceCost,
+      cost: effectiveCost,
     };
 
     // Update hypsometer immediately for responsive feedback
     updateHypsometerState(0.016);
-    game.statusMessage = `Shifted ${node.label}: ${fromLabel} → ${toLabel} (-${SHIFT_CONFIG.resourceCost}% pigment)`;
+    game.statusMessage = `Shifted ${node.label}: ${fromLabel} → ${toLabel} (-${effectiveCost}% boil${watched ? " • PREDATOR WATCH!" : ""})`;
     return true;
   }
 
@@ -821,7 +879,11 @@
     if (!slotInfo) return false;
 
     if (clampedSlot !== node.verticalPosition) {
-      if (!consumeBoilEnergy(RESOURCE_CONFIG.moveCost, "node transfer")) {
+      const watched = isShaftUnderPredatorWatch(node.shaftId);
+      const effectiveMoveCost = watched
+        ? Math.ceil(RESOURCE_CONFIG.moveCost * PREDATOR_CONFIG.activeCostMultiplier)
+        : RESOURCE_CONFIG.moveCost;
+      if (!consumeBoilEnergy(effectiveMoveCost, watched ? "watched node transfer" : "node transfer")) {
         return false;
       }
     }
@@ -1158,6 +1220,7 @@
       return;
     }
 
+    updatePredatorEyes(dt);
     updateHypsometerState(dt);
 
     // Update safety conflict highlight timers & re-validate rail occupancy
@@ -1443,6 +1506,70 @@
         Math.PI * 2
       );
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPredatorEyesLayer() {
+    ctx.save();
+    for (const eye of game.predatorEyes) {
+      const progress = 1 - Math.max(0, eye.remaining) / Math.max(0.1, eye.duration);
+
+      if (eye.state === "hidden") {
+        // Subtle camouflaged glint in the foliage
+        const glint = 0.16 + 0.12 * Math.sin(game.time * 2.2 + eye.x);
+        ctx.globalAlpha = glint;
+        ctx.fillStyle = "#fde68a";
+        ctx.beginPath();
+        ctx.ellipse(eye.x - 8, eye.y, 4, 1.8, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(eye.x + 8, eye.y, 4, 1.8, 0.15, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (eye.state === "warning") {
+        // Learnable amber warning state before becoming active
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = "#fbbf24";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(eye.x, eye.y, 18, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+        ctx.stroke();
+
+        ctx.fillStyle = "#fbbf24";
+        ctx.beginPath();
+        ctx.ellipse(eye.x - 9, eye.y, 5.5, 3.2, -0.18, 0, Math.PI * 2);
+        ctx.ellipse(eye.x + 9, eye.y, 5.5, 3.2, 0.18, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#091014";
+        ctx.beginPath();
+        ctx.ellipse(eye.x - 9, eye.y, 1.5, 2.8, 0, 0, Math.PI * 2);
+        ctx.ellipse(eye.x + 9, eye.y, 1.5, 2.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Active crimson predator gaze
+        const pulse = 1 + 0.12 * Math.sin(game.time * 8);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = "rgba(251, 113, 133, 0.22)";
+        ctx.beginPath();
+        ctx.arc(eye.x, eye.y, 20 * pulse, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#fb7185";
+        ctx.beginPath();
+        ctx.ellipse(eye.x - 9, eye.y, 6.2, 3.8, -0.22, 0, Math.PI * 2);
+        ctx.ellipse(eye.x + 9, eye.y, 6.2, 3.8, 0.22, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#180408";
+        ctx.beginPath();
+        ctx.ellipse(eye.x - 9, eye.y, 1.3, 3.4, 0, 0, Math.PI * 2);
+        ctx.ellipse(eye.x + 9, eye.y, 1.3, 3.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#fecdd3";
+        ctx.font = "700 8px 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("WATCH", eye.x, eye.y + 18);
+      }
     }
     ctx.restore();
   }
@@ -2151,6 +2278,7 @@
         break;
       case GAME_STATES.PLAYING:
         drawWorld();
+        drawPredatorEyesLayer();
         drawAtmosphereParticlesLayer();
         drawHypsometerInstrument();
         drawHud();
