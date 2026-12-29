@@ -204,6 +204,16 @@
     rails: [],
     nodes: [],
     predatorAlerts: [],
+    hypsometer: {
+      minMeters: 1000,
+      maxMeters: 3400,
+      targetElevation: 2400,
+      currentElevation: 1200,
+      displayElevation: 1200,
+      selectedShaftLabel: "SHAFT A",
+      calibrationState: "OFFSET", // "OFFSET" | "NEAR" | "CALIBRATED"
+      measurementStatus: "ALIGNED",
+    },
     environment: {
       leaves: [],
       flowers: [],
@@ -495,10 +505,44 @@
     game.statusMessage = `Shifted pigment to ${pigment.label} (${pigment.keyHint}).`;
   }
 
+  function getNodeElevation(node) {
+    const shaft = game.shafts.find((s) => s.id === node.shaftId);
+    const base = shaft ? shaft.altitudeMeters : 1200;
+    // Higher nodes in the shaft sit at higher elevation steps
+    const tierOffset = node.y < 300 ? 300 : node.y < 430 ? 150 : 0;
+    return base + tierOffset;
+  }
+
+  function updateHypsometerState(dt) {
+    const h = game.hypsometer;
+    const node = game.nodes[game.selectedNodeIndex];
+    if (!node) return;
+
+    const shaft = game.shafts.find((s) => s.id === node.shaftId);
+    h.selectedShaftLabel = shaft ? shaft.label : "SHAFT A";
+    h.currentElevation = getNodeElevation(node);
+    h.displayElevation += (h.currentElevation - h.displayElevation) * Math.min(1, dt * 8);
+
+    const delta = Math.abs(h.targetElevation - h.currentElevation);
+    const pigmentMatched = node.pigmentId === game.activePigmentId;
+
+    if (delta === 0 && pigmentMatched) {
+      h.calibrationState = "CALIBRATED";
+      h.measurementStatus = "TARGET LOCKED";
+    } else if (delta <= 250) {
+      h.calibrationState = "NEAR";
+      h.measurementStatus = pigmentMatched ? "CLOSE • SYNC" : "SHIFT PIGMENT";
+    } else {
+      h.calibrationState = "OFFSET";
+      h.measurementStatus = h.currentElevation < h.targetElevation ? "RAISE SHAFT" : "LOWER SHAFT";
+    }
+  }
+
   function syncSelectedNode() {
     game.nodes.forEach((node, idx) => {
       node.selected = idx === game.selectedNodeIndex;
     });
+    updateHypsometerState(0.016);
   }
 
   function selectNode(index) {
@@ -728,6 +772,8 @@
     if (game.state !== GAME_STATES.PLAYING) {
       return;
     }
+
+    updateHypsometerState(dt);
 
     // Gentle placeholder pulsing on node charges & predator alert timer
     for (const node of game.nodes) {
@@ -1119,6 +1165,173 @@
     }
   }
 
+  function drawHypsometerInstrument() {
+    const h = game.hypsometer;
+    const pigment = PIGMENT_STATES[game.activePigmentId];
+    const panelX = 1116;
+    const panelY = 128;
+    const panelW = 148;
+    const panelH = 474;
+
+    // Instrument housing
+    drawRoundedRect(panelX, panelY, panelW, panelH, 12);
+    ctx.fillStyle = "rgba(9, 20, 26, 0.88)";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "rgba(212, 175, 55, 0.45)";
+    ctx.stroke();
+
+    // Header
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f2e1a6";
+    ctx.font = "700 11px 'Segoe UI', sans-serif";
+    ctx.fillText("HYPSOMETER", panelX + panelW / 2, panelY + 20);
+    ctx.fillStyle = "rgba(180, 210, 204, 0.72)";
+    ctx.font = "600 9px 'Segoe UI', sans-serif";
+    ctx.fillText("ELEVATION (m)", panelX + panelW / 2, panelY + 34);
+
+    // Vertical scale geometry
+    const scaleX = panelX + 34;
+    const scaleTop = panelY + 58;
+    const scaleBottom = panelY + 306;
+    const scaleH = scaleBottom - scaleTop;
+
+    const toY = (meters) => {
+      const t = (meters - h.minMeters) / (h.maxMeters - h.minMeters);
+      const clamped = Math.max(0, Math.min(1, t));
+      return scaleBottom - clamped * scaleH;
+    };
+
+    // Scale tube backdrop
+    drawRoundedRect(scaleX - 6, scaleTop - 6, 12, scaleH + 12, 6);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(212, 175, 55, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Numbered height markers
+    const ticks = [1000, 1500, 2000, 2500, 3000, 3400];
+    ticks.forEach((m) => {
+      const ty = toY(m);
+      ctx.beginPath();
+      ctx.moveTo(scaleX + 8, ty);
+      ctx.lineTo(scaleX + 18, ty);
+      ctx.strokeStyle = "rgba(212, 175, 55, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(205, 224, 220, 0.78)";
+      ctx.font = "600 10px 'Segoe UI', sans-serif";
+      ctx.fillText(`${m}m`, scaleX + 22, ty + 0.5);
+    });
+
+    // Delta bar connecting current and target elevation
+    const curY = toY(h.displayElevation);
+    const tgtY = toY(h.targetElevation);
+    const barTop = Math.min(curY, tgtY);
+    const barH = Math.abs(curY - tgtY);
+
+    if (barH > 2) {
+      ctx.fillStyle = "rgba(251, 191, 36, 0.22)";
+      ctx.fillRect(scaleX - 4, barTop, 8, barH);
+    }
+
+    // Active pigment liquid fill from bottom to current reading
+    drawRoundedRect(scaleX - 3, curY, 6, Math.max(2, scaleBottom - curY), 3);
+    ctx.fillStyle = pigment.primary;
+    ctx.fill();
+
+    // Target elevation indicator (gold triangle + dashed line)
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(scaleX - 16, tgtY);
+    ctx.lineTo(panelX + panelW - 10, tgtY);
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.beginPath();
+    ctx.moveTo(scaleX - 18, tgtY - 5);
+    ctx.lineTo(scaleX - 9, tgtY);
+    ctx.lineTo(scaleX - 18, tgtY + 5);
+    ctx.closePath();
+    ctx.fillStyle = "#fbbf24";
+    ctx.fill();
+
+    // Current reading needle
+    ctx.beginPath();
+    ctx.moveTo(scaleX + 8, curY);
+    ctx.lineTo(scaleX - 8, curY);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(scaleX, curY, 5, 0, Math.PI * 2);
+    ctx.fillStyle = pigment.primary;
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Compact readout & device panel below the scale
+    const readoutY = panelY + 328;
+    const delta = h.targetElevation - h.currentElevation;
+    const deltaLabel = delta === 0 ? "0m (MATCH)" : `${delta > 0 ? "+" : ""}${delta}m`;
+
+    const calColor =
+      h.calibrationState === "CALIBRATED"
+        ? "#34d399"
+        : h.calibrationState === "NEAR"
+        ? "#fbbf24"
+        : "#fb7185";
+
+    drawRoundedRect(panelX + 10, readoutY, panelW - 20, 134, 8);
+    ctx.fillStyle = "rgba(6, 14, 18, 0.78)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const rows = [
+      { label: "SHAFT", value: h.selectedShaftLabel, color: "#e6f0ed" },
+      { label: "CURRENT", value: `${h.currentElevation}m`, color: pigment.primary },
+      { label: "TARGET", value: `${h.targetElevation}m`, color: "#fbbf24" },
+      { label: "DELTA", value: deltaLabel, color: delta === 0 ? "#34d399" : "#fcd34d" },
+      { label: "CALIB.", value: h.calibrationState, color: calColor },
+    ];
+
+    rows.forEach((row, idx) => {
+      const ry = readoutY + 18 + idx * 21;
+      ctx.textAlign = "left";
+      ctx.fillStyle = "rgba(175, 200, 196, 0.68)";
+      ctx.font = "600 9px 'Segoe UI', sans-serif";
+      ctx.fillText(row.label, panelX + 18, ry);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = row.color;
+      ctx.font = "700 10px 'Segoe UI', sans-serif";
+      ctx.fillText(row.value, panelX + panelW - 18, ry);
+    });
+
+    // Status pill at bottom of device panel
+    drawRoundedRect(panelX + 16, readoutY + 112, panelW - 32, 16, 4);
+    ctx.fillStyle =
+      h.calibrationState === "CALIBRATED"
+        ? "rgba(52, 211, 153, 0.2)"
+        : "rgba(251, 191, 36, 0.14)";
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.fillStyle = calColor;
+    ctx.font = "700 8.5px 'Segoe UI', sans-serif";
+    ctx.fillText(h.measurementStatus, panelX + panelW / 2, readoutY + 120.5);
+  }
+
   function drawHud() {
     const w = GAME_META.virtualWidth;
 
@@ -1385,6 +1598,7 @@
       case GAME_STATES.PLAYING:
         drawWorld();
         drawAtmosphereParticlesLayer();
+        drawHypsometerInstrument();
         drawHud();
         break;
       case GAME_STATES.PAUSED:
