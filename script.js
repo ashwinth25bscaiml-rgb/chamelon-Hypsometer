@@ -152,6 +152,7 @@
       label,
       x,
       y,
+      targetY: y,        // Smooth snap destination along vertical rail
       radius,
       pigmentId,
       type,              // "collector" | "relay" | "hypsometer"
@@ -221,6 +222,7 @@
     mouseY: GAME_META.virtualHeight / 2,
     mouseInside: false,
     lastClick: null,
+    draggingNodeId: null,
   };
 
   const uiButtons = {
@@ -697,6 +699,49 @@
     updateHypsometerState(0.016);
   }
 
+  function moveNodeToRailSlot(node, targetSlot) {
+    if (!node) return false;
+    if (node.movementStatus === "locked") {
+      game.statusMessage = `${node.label} is LOCKED and cannot move.`;
+      return false;
+    }
+    const rail = game.rails.find((r) => r.id === node.railId);
+    if (!rail || rail.allowedPositions.length === 0) {
+      game.statusMessage = `${node.label} has no vertical rail slots.`;
+      return false;
+    }
+
+    const clampedSlot = Math.max(0, Math.min(rail.allowedPositions.length - 1, targetSlot));
+    const slotInfo = rail.allowedPositions[clampedSlot];
+    if (!slotInfo) return false;
+
+    node.verticalPosition = clampedSlot;
+    node.targetY = slotInfo.y;
+    node.movementStatus = "moving";
+    syncRailOccupancy();
+
+    // Calculate measured elevation & delta against target
+    const elev = getNodeElevation({ ...node, y: slotInfo.y });
+    const delta = game.hypsometer.targetElevation - elev;
+    if (delta === 0) {
+      game.resources.reading = Math.min(
+        game.resources.targetReading,
+        game.resources.reading + 8
+      );
+      game.statusMessage = `${node.label} snapped to ${elev}m — TARGET HEIGHT REACHED! (+8% reading)`;
+    } else {
+      game.statusMessage = `${node.label} moved to ${elev}m (${delta > 0 ? "+" : ""}${delta}m from target).`;
+    }
+    updateHypsometerState(0.016);
+    return true;
+  }
+
+  function moveSelectedNodeStep(deltaSlot) {
+    const node = game.nodes[game.selectedNodeIndex];
+    if (!node) return false;
+    return moveNodeToRailSlot(node, node.verticalPosition + deltaSlot);
+  }
+
   function selectNode(index) {
     if (game.nodes.length === 0) return;
     const wrapped = (index + game.nodes.length) % game.nodes.length;
@@ -803,10 +848,13 @@
       if (key === "4") shiftSelectedNodePigment("CRIMSON");
       if (key === "e" || key === "c") cycleSelectedNodePigment();
 
-      if (key === "arrowright" || key === "d") selectNode(game.selectedNodeIndex + 3);
-      if (key === "arrowleft" || key === "a") selectNode(game.selectedNodeIndex - 3);
-      if (key === "arrowdown" || key === "s") selectNode(game.selectedNodeIndex + 1);
-      if (key === "arrowup" || key === "w") selectNode(game.selectedNodeIndex - 1);
+      if (key === "arrowright" || key === "d" || key === "tab") {
+        event.preventDefault();
+        selectNode(game.selectedNodeIndex + 1);
+      }
+      if (key === "arrowleft" || key === "a") selectNode(game.selectedNodeIndex - 1);
+      if (key === "arrowup" || key === "w") moveSelectedNodeStep(-1);
+      if (key === "arrowdown" || key === "s") moveSelectedNodeStep(1);
 
       // Starter verification shortcuts (kept subtle and clearly labeled in tutorial)
       if (key === "v") setGameState(GAME_STATES.VICTORY);
@@ -830,6 +878,21 @@
     });
 
     if (game.state === GAME_STATES.PLAYING) {
+      // Active node drag along its vertical rail
+      if (input.draggingNodeId) {
+        const dragNode = game.nodes.find((n) => n.id === input.draggingNodeId);
+        const rail = dragNode ? game.rails.find((r) => r.id === dragNode.railId) : null;
+        if (dragNode && rail && rail.allowedPositions.length > 0) {
+          const minY = rail.allowedPositions[0].y;
+          const maxY = rail.allowedPositions[rail.allowedPositions.length - 1].y;
+          dragNode.y = Math.max(minY, Math.min(maxY, pos.y));
+          dragNode.targetY = dragNode.y;
+          dragNode.movementStatus = "moving";
+          updateHypsometerState(0.016);
+        }
+        return;
+      }
+
       game.nodes.forEach((node) => {
         node.hovered = pointInCircle(pos.x, pos.y, node.x, node.y, node.radius + 6);
       });
@@ -884,20 +947,23 @@
         }
       }
 
-      // Clickable shaft nodes
+      // Clickable & draggable shaft nodes
       for (let i = 0; i < game.nodes.length; i++) {
         const node = game.nodes[i];
         if (pointInCircle(pos.x, pos.y, node.x, node.y, node.radius + 6)) {
           selectNode(i);
+          if (node.movementStatus !== "locked") {
+            input.draggingNodeId = node.id;
+          }
           if (node.pigmentId === game.activePigmentId) {
             node.charge = Math.min(1, node.charge + 0.15);
             game.resources.reading = Math.min(
               game.resources.targetReading,
               game.resources.reading + 4
             );
-            game.statusMessage = `Synced ${node.label}! Reading +4% (${Math.round(game.resources.reading)}%).`;
+            game.statusMessage = `Selected ${node.label} (drag vertically or press W/S to move).`;
           } else {
-            game.statusMessage = `Selected ${node.label}. Match pigment ${PIGMENT_STATES[node.pigmentId].label} to charge.`;
+            game.statusMessage = `Selected ${node.label} — drag or press ↑/↓ to slide, 1–4 to shift pigment.`;
           }
           return;
         }
@@ -905,10 +971,36 @@
     }
   }
 
+  function handleMouseUp() {
+    if (!input.draggingNodeId) return;
+    const node = game.nodes.find((n) => n.id === input.draggingNodeId);
+    input.draggingNodeId = null;
+
+    if (!node) return;
+    const rail = game.rails.find((r) => r.id === node.railId);
+    if (!rail || rail.allowedPositions.length === 0) {
+      node.movementStatus = "idle";
+      return;
+    }
+
+    // Snap to nearest allowed elevation slot on the vertical rail
+    let bestSlot = 0;
+    let bestDist = Infinity;
+    rail.allowedPositions.forEach((p, idx) => {
+      const d = Math.abs(node.y - p.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSlot = idx;
+      }
+    });
+    moveNodeToRailSlot(node, bestSlot);
+  }
+
   function bindEvents() {
     window.addEventListener("resize", resizeCanvas);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("mouseup", handleMouseUp);
     canvas.addEventListener("mousemove", handleMouseMove);
     canvas.addEventListener("mouseleave", handleMouseLeave);
     canvas.addEventListener("mousedown", handleMouseDown);
@@ -928,10 +1020,20 @@
 
     updateHypsometerState(dt);
 
-    // Gentle placeholder pulsing on node charges & shift animations
+    // Gentle placeholder pulsing, vertical rail snapping & shift animations
     for (const node of game.nodes) {
       const target = node.selected ? 0.85 : 0.45 + 0.15 * Math.sin(game.time * 1.8 + node.x * 0.02);
       node.charge += (target - node.charge) * Math.min(1, dt * 1.5);
+
+      if (input.draggingNodeId !== node.id && node.movementStatus === "moving") {
+        const dy = node.targetY - node.y;
+        if (Math.abs(dy) < 1.2) {
+          node.y = node.targetY;
+          node.movementStatus = "idle";
+        } else {
+          node.y += dy * Math.min(1, dt * 14);
+        }
+      }
 
       if (node.shiftAnim && node.shiftAnim.active) {
         node.shiftAnim.elapsed += dt;
