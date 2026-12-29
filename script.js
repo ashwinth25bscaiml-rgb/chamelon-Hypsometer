@@ -72,6 +72,16 @@
     animationDuration: 0.38, // Seconds for shift ripple animation
   });
 
+  const RESOURCE_CONFIG = Object.freeze({
+    maxPigment: 100,
+    shiftCost: 8,            // Boil energy consumed by pigment shift
+    moveCost: 4,             // Boil energy consumed by vertical node transfer
+    measureCost: 6,          // Boil energy consumed by manual measurement pulse
+    sapCollectGain: 18,      // Energy gained by clicking a glowing sap pool
+    sapCooldown: 4.0,        // Seconds before the same sap pool refills
+    safeRechargeRate: 3.2,   // Passive boil recharge/sec when on a safe shaft
+  });
+
   // ---------------------------------------------------------------------------
   // Reusable Data Structure Factories
   // ---------------------------------------------------------------------------
@@ -79,12 +89,32 @@
   function createResources(overrides = {}) {
     return {
       pressure: 100,       // Boiler / hypsometer steam pressure (0..100)
-      pigment: 40,         // Stored pigment reserve (0..100)
+      pigment: 60,         // Current boil / pigment energy
+      maxPigment: RESOURCE_CONFIG.maxPigment,
       reading: 0,          // Hypsometer altitude calibration progress (0..100)
       integrity: 100,      // Rig hull / stealth integrity (0..100)
       targetReading: 100,  // Threshold for victory
       ...overrides,
     };
+  }
+
+  function consumeBoilEnergy(cost, actionLabel) {
+    if (game.resources.pigment < cost) {
+      game.statusMessage = `Insufficient boil energy for ${actionLabel} (need ${cost}, have ${Math.floor(game.resources.pigment)}/${game.resources.maxPigment}). Click a glowing sap pool!`;
+      return false;
+    }
+    game.resources.pigment = Math.max(0, game.resources.pigment - cost);
+    return true;
+  }
+
+  function rechargeBoilEnergy(amount, sourceLabel) {
+    const before = game.resources.pigment;
+    game.resources.pigment = Math.min(game.resources.maxPigment, before + amount);
+    const gained = Math.round(game.resources.pigment - before);
+    if (gained > 0 && sourceLabel) {
+      game.statusMessage = `Recharged +${gained} boil energy from ${sourceLabel} (${Math.round(game.resources.pigment)}/${game.resources.maxPigment}).`;
+    }
+    return gained;
   }
 
   function createShaft({ id, label, x, width, topY, bottomY, altitudeMeters, lanes = 1 }) {
@@ -370,15 +400,18 @@
       phase: pseudoRandom(i + 50) * Math.PI * 2,
     }));
 
-    // Glowing sap pools beneath each shaft
+    // Glowing sap pools beneath each shaft (clickable recharge sources)
     const sapColors = ["#2dd4bf", "#facc15", "#38bdf8", "#f472b6"];
     const sapPools = game.shafts.map((shaft, i) => ({
+      id: `sap_${shaft.id}`,
+      shaftId: shaft.id,
       x: shaft.x + shaft.width / 2,
       y: shaft.bottomY + 10,
       rx: shaft.width * 0.48,
       ry: 13,
       color: sapColors[i % sapColors.length],
       phase: i * 1.4,
+      cooldown: 0,
     }));
 
     // Drifting spores (soft, small, non-intrusive)
@@ -427,6 +460,12 @@
       if (f.x > w - 10) f.x = 10;
       if (f.y < 82) f.y = h - 108;
       if (f.y > h - 108) f.y = 82;
+    }
+
+    for (const pool of env.sapPools) {
+      if (pool.cooldown > 0) {
+        pool.cooldown = Math.max(0, pool.cooldown - dt);
+      }
     }
   }
 
@@ -715,6 +754,12 @@
     const slotInfo = rail.allowedPositions[clampedSlot];
     if (!slotInfo) return false;
 
+    if (clampedSlot !== node.verticalPosition) {
+      if (!consumeBoilEnergy(RESOURCE_CONFIG.moveCost, "node transfer")) {
+        return false;
+      }
+    }
+
     node.verticalPosition = clampedSlot;
     node.targetY = slotInfo.y;
     node.movementStatus = "moving";
@@ -733,6 +778,19 @@
       game.statusMessage = `${node.label} moved to ${elev}m (${delta > 0 ? "+" : ""}${delta}m from target).`;
     }
     updateHypsometerState(0.016);
+    return true;
+  }
+
+  function performMeasurementAction() {
+    if (!consumeBoilEnergy(RESOURCE_CONFIG.measureCost, "hypsometer measurement")) {
+      return false;
+    }
+    const node = game.nodes[game.selectedNodeIndex];
+    const elev = node ? getNodeElevation(node) : 0;
+    const delta = Math.abs(game.hypsometer.targetElevation - elev);
+    const gain = delta === 0 ? 12 : delta <= 250 ? 6 : 3;
+    game.resources.reading = Math.min(game.resources.targetReading, game.resources.reading + gain);
+    game.statusMessage = `Measured ${node ? node.label : "node"} at ${elev}m (-${RESOURCE_CONFIG.measureCost} boil, +${gain}% reading).`;
     return true;
   }
 
@@ -847,6 +905,7 @@
       if (key === "3") shiftSelectedNodePigment("COBALT");
       if (key === "4") shiftSelectedNodePigment("CRIMSON");
       if (key === "e" || key === "c") cycleSelectedNodePigment();
+      if (key === "m") performMeasurementAction();
 
       if (key === "arrowright" || key === "d" || key === "tab") {
         event.preventDefault();
@@ -947,6 +1006,21 @@
         }
       }
 
+      // Clickable glowing sap pools (boil energy recharge source)
+      for (const pool of game.environment.sapPools) {
+        const dx = (pos.x - pool.x) / (pool.rx * 0.95);
+        const dy = (pos.y - pool.y) / (pool.ry * 1.45);
+        if (dx * dx + dy * dy <= 1) {
+          if (pool.cooldown > 0) {
+            game.statusMessage = `Sap pool refilling (${Math.ceil(pool.cooldown)}s remaining).`;
+          } else {
+            pool.cooldown = RESOURCE_CONFIG.sapCooldown;
+            rechargeBoilEnergy(RESOURCE_CONFIG.sapCollectGain, "glowing sap pool");
+          }
+          return;
+        }
+      }
+
       // Clickable & draggable shaft nodes
       for (let i = 0; i < game.nodes.length; i++) {
         const node = game.nodes[i];
@@ -1019,6 +1093,16 @@
     }
 
     updateHypsometerState(dt);
+
+    // Gentle passive boil recharge when the selected node is on a safe shaft
+    const activeNode = game.nodes[game.selectedNodeIndex];
+    const onAlertedShaft = activeNode && game.predatorAlerts.some((a) => a.active && a.shaftId === activeNode.shaftId);
+    if (!onAlertedShaft && game.resources.pigment < game.resources.maxPigment) {
+      game.resources.pigment = Math.min(
+        game.resources.maxPigment,
+        game.resources.pigment + RESOURCE_CONFIG.safeRechargeRate * dt
+      );
+    }
 
     // Gentle placeholder pulsing, vertical rail snapping & shift animations
     for (const node of game.nodes) {
@@ -1684,12 +1768,12 @@
     ctx.font = "600 11px 'Segoe UI', sans-serif";
     ctx.fillText(`ID: ${GAME_META.id}  •  ${GAME_META.phase}`, 28, 50);
 
-    // Resource gauges
+    // Resource gauges (display current / max values)
     const gauges = [
-      { label: "PRESSURE", value: game.resources.pressure, color: "#fbbf24" },
-      { label: "PIGMENT", value: game.resources.pigment, color: PIGMENT_STATES[game.activePigmentId].primary },
-      { label: "READING", value: game.resources.reading, color: "#38bdf8" },
-      { label: "INTEGRITY", value: game.resources.integrity, color: "#34d399" },
+      { label: "PRESSURE", value: game.resources.pressure, max: 100, color: "#fbbf24" },
+      { label: "BOIL / PIGMENT", value: game.resources.pigment, max: game.resources.maxPigment, color: PIGMENT_STATES[game.activePigmentId].primary },
+      { label: "READING", value: game.resources.reading, max: game.resources.targetReading, color: "#38bdf8" },
+      { label: "INTEGRITY", value: game.resources.integrity, max: 100, color: "#34d399" },
     ];
 
     gauges.forEach((g, idx) => {
@@ -1697,13 +1781,13 @@
       ctx.fillStyle = "rgba(200, 220, 216, 0.7)";
       ctx.font = "600 10px 'Segoe UI', sans-serif";
       ctx.textAlign = "left";
-      ctx.fillText(`${g.label} ${Math.round(g.value)}%`, gx, 24);
+      ctx.fillText(`${g.label} ${Math.round(g.value)}/${g.max}`, gx, 24);
 
       drawRoundedRect(gx, 36, 160, 12, 6);
       ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
       ctx.fill();
 
-      const fillW = Math.max(0, Math.min(1, g.value / 100)) * 160;
+      const fillW = Math.max(0, Math.min(1, g.value / g.max)) * 160;
       if (fillW > 0) {
         drawRoundedRect(gx, 36, fillW, 12, 6);
         ctx.fillStyle = g.color;
