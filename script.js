@@ -81,7 +81,7 @@
     };
   }
 
-  function createShaft({ id, label, x, width, topY, bottomY, altitudeMeters }) {
+  function createShaft({ id, label, x, width, topY, bottomY, altitudeMeters, lanes = 1 }) {
     return {
       id,
       label,
@@ -90,37 +90,83 @@
       topY,
       bottomY,
       altitudeMeters,
+      lanes,             // Flexible lane count (1 for Level 1, 2 for Level 2)
+      railIds: [],
       highlighted: false,
     };
   }
 
-  function createRail({ id, shaftId, fromX, fromY, toX, toY, orientation = "horizontal" }) {
+  function createRail({
+    id,
+    shaftId,
+    lane = 0,
+    fromX,
+    fromY,
+    toX,
+    toY,
+    orientation = "horizontal",
+    allowedPositions = [],
+  }) {
     return {
       id,
       shaftId,
+      lane,
       fromX,
       fromY,
       toX,
       toY,
       orientation,
+      allowedPositions,  // Array of { slot, x, y } valid stops along this rail
+      occupiedNodeIds: [], // Tracked via syncRailOccupancy()
       active: false,
     };
   }
 
-  function createNode({ id, shaftId, label, x, y, radius = 22, pigmentId = "VERDANT", type = "collector" }) {
+  function createNode({
+    id,
+    shaftId,
+    railId = null,
+    lane = 0,
+    verticalPosition = 0,
+    label,
+    x,
+    y,
+    radius = 22,
+    pigmentId = "VERDANT",
+    type = "collector",
+    movementStatus = "idle",
+    resourceValue = 10,
+  }) {
     return {
       id,
       shaftId,
+      railId,
+      lane,
+      verticalPosition,  // Slot index along the rail (0 = top, 1 = mid, 2 = bottom)
       label,
       x,
       y,
       radius,
       pigmentId,
-      type,          // "collector" | "relay" | "hypsometer"
-      charge: 0.5,   // Normalized 0..1 placeholder charge for starter visual
+      type,              // "collector" | "relay" | "hypsometer"
+      movementStatus,    // "idle" | "moving" | "locked"
+      resourceValue,     // Resource yield when synced/collected
+      charge: 0.5,       // Normalized 0..1 charge state
       hovered: false,
       selected: false,
     };
+  }
+
+  function syncRailOccupancy() {
+    for (const rail of game.rails) {
+      rail.occupiedNodeIds = [];
+    }
+    for (const node of game.nodes) {
+      const rail = game.rails.find((r) => r.id === node.railId);
+      if (rail && !rail.occupiedNodeIds.includes(node.id)) {
+        rail.occupiedNodeIds.push(node.id);
+      }
+    }
   }
 
   function createPredatorAlert({ id, shaftId, level = "low", message = "", duration = 6 }) {
@@ -402,34 +448,45 @@
 
     game.shafts.forEach((shaft, sIdx) => {
       const cx = shaft.x + shaft.width / 2;
+      const vRailId = `rail_v_${shaft.id}_lane0`;
+      const allowedPositions = midYs.map((ny, slot) => ({ slot, x: cx, y: ny }));
 
-      // Vertical spine rail inside each shaft
+      // Vertical spine rail inside each shaft (lane 0; Level 2 can add lane 1)
       rails.push(
         createRail({
-          id: `rail_v_${shaft.id}`,
+          id: vRailId,
           shaftId: shaft.id,
+          lane: 0,
           fromX: cx,
           fromY: shaft.topY + 34,
           toX: cx,
           toY: shaft.bottomY - 34,
           orientation: "vertical",
+          allowedPositions,
         })
       );
+      shaft.railIds.push(vRailId);
 
       // Horizontal bridge rails connecting adjacent shafts
       if (sIdx < game.shafts.length - 1) {
         const nextShaft = game.shafts[sIdx + 1];
         const nextCx = nextShaft.x + nextShaft.width / 2;
         const bridgeY = midYs[sIdx % midYs.length];
+        const hRailId = `rail_h_${sIdx}`;
         rails.push(
           createRail({
-            id: `rail_h_${sIdx}`,
+            id: hRailId,
             shaftId: shaft.id,
+            lane: 0,
             fromX: cx,
             fromY: bridgeY,
             toX: nextCx,
             toY: bridgeY,
             orientation: "horizontal",
+            allowedPositions: [
+              { slot: 0, x: cx, y: bridgeY },
+              { slot: 1, x: nextCx, y: bridgeY },
+            ],
           })
         );
       }
@@ -438,16 +495,22 @@
       midYs.forEach((ny, nIdx) => {
         const isHypsometer = sIdx === 3 && nIdx === 0;
         const type = isHypsometer ? "hypsometer" : nIdx === 1 ? "relay" : "collector";
+        const resourceValue = isHypsometer ? 25 : nIdx === 1 ? 15 : 10;
         nodes.push(
           createNode({
             id: `node_${sIdx}_${nIdx}`,
             shaftId: shaft.id,
+            railId: vRailId,
+            lane: 0,
+            verticalPosition: nIdx,
             label: isHypsometer ? "HYP" : `${String.fromCharCode(65 + sIdx)}${nIdx + 1}`,
             x: cx,
             y: ny,
             radius: isHypsometer ? 27 : 22,
             pigmentId: pigments[(sIdx + nIdx) % pigments.length],
             type,
+            movementStatus: isHypsometer ? "locked" : "idle",
+            resourceValue,
           })
         );
       });
@@ -455,6 +518,7 @@
 
     game.rails = rails;
     game.nodes = nodes;
+    syncRailOccupancy();
     game.selectedNodeIndex = 0;
     syncSelectedNode();
 
@@ -1071,6 +1135,31 @@
     ctx.fillRect(0, 0, w, h);
   }
 
+  function traceNodeShape(x, y, r, type) {
+    ctx.beginPath();
+    if (type === "hypsometer") {
+      // Diamond / rhombus
+      ctx.moveTo(x, y - r * 1.12);
+      ctx.lineTo(x + r * 1.12, y);
+      ctx.lineTo(x, y + r * 1.12);
+      ctx.lineTo(x - r * 1.12, y);
+      ctx.closePath();
+    } else if (type === "relay") {
+      // Hexagon
+      for (let i = 0; i < 6; i++) {
+        const a = (Math.PI / 3) * i - Math.PI / 6;
+        const px = x + Math.cos(a) * r * 1.06;
+        const py = y + Math.sin(a) * r * 1.06;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else {
+      // Collector: circle
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+    }
+  }
+
   function drawWorld() {
     // Shafts
     for (const shaft of game.shafts) {
@@ -1123,28 +1212,41 @@
     }
     ctx.restore();
 
-    // Nodes
+    // Nodes with distinct shapes, symbols, and obvious selection highlighting
     for (const node of game.nodes) {
       const pigment = PIGMENT_STATES[node.pigmentId];
       const pulse = 1 + 0.06 * Math.sin(game.time * 3 + node.x * 0.01);
-      const r = node.radius * (node.hovered ? 1.12 : node.selected ? pulse * 1.08 : 1);
+      const r = node.radius * (node.hovered ? 1.1 : node.selected ? pulse * 1.06 : 1);
 
-      if (node.selected || node.hovered) {
+      // Obvious selection reticle around active node
+      if (node.selected) {
+        const reticleR = r + 13 + Math.sin(game.time * 4.5) * 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, reticleR, 0, Math.PI * 2);
+        ctx.fillStyle = pigment.glow;
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.stroke();
+        ctx.restore();
+      } else if (node.hovered) {
         ctx.beginPath();
         ctx.arc(node.x, node.y, r + 9, 0, Math.PI * 2);
         ctx.fillStyle = pigment.glow;
         ctx.fill();
       }
 
-      ctx.beginPath();
-      ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = "#102127";
+      // Distinct node body shape (circle = collector, hex = relay, diamond = hypsometer)
+      traceNodeShape(node.x, node.y, r, node.type);
+      ctx.fillStyle = node.selected ? "#153039" : "#102127";
       ctx.fill();
-      ctx.lineWidth = node.selected ? 3 : 2;
-      ctx.strokeStyle = pigment.primary;
+      ctx.lineWidth = node.selected ? 3.2 : 2;
+      ctx.strokeStyle = node.selected ? "#ffffff" : pigment.primary;
       ctx.stroke();
 
-      // Inner charge arc
+      // Inner pigment ring / charge arc
       ctx.beginPath();
       ctx.arc(
         node.x,
@@ -1157,11 +1259,18 @@
       ctx.strokeStyle = pigment.primary;
       ctx.stroke();
 
-      ctx.fillStyle = "#e6f0ed";
-      ctx.font = "600 12px 'Segoe UI', sans-serif";
+      // Label
+      ctx.fillStyle = "#f2f8f6";
+      ctx.font = "700 11px 'Segoe UI', sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(node.label, node.x, node.y + 0.5);
+      ctx.fillText(node.label, node.x, node.y - 1);
+
+      // Tiny type symbol under label (● collector, ◆ relay, ✚ hypsometer)
+      const symbol = node.type === "hypsometer" ? "✚" : node.type === "relay" ? "◆" : "●";
+      ctx.fillStyle = pigment.primary;
+      ctx.font = "700 8px 'Segoe UI', sans-serif";
+      ctx.fillText(symbol, node.x, node.y + 11);
     }
   }
 
