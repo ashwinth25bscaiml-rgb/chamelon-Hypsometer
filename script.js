@@ -204,11 +204,159 @@
     rails: [],
     nodes: [],
     predatorAlerts: [],
+    environment: {
+      leaves: [],
+      flowers: [],
+      branches: [],
+      vines: [],
+      sapPools: [],
+      spores: [],
+      fireflies: [],
+    },
     viewport: {
       scale: 1,
       dpr: 1,
     },
   };
+
+  // ---------------------------------------------------------------------------
+  // Chromatic Jungle Environment Builders
+  // ---------------------------------------------------------------------------
+
+  function pseudoRandom(seed) {
+    const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  }
+
+  function buildJungleEnvironment() {
+    const w = GAME_META.virtualWidth;
+    const h = GAME_META.virtualHeight;
+
+    // Twisting background branches framing the upper and lower canopy
+    const branches = [
+      { x0: -20, y0: 118, cx1: 240, cy1: 162, cx2: 430, cy2: 96, x1: 690, y1: 140, width: 16 },
+      { x0: w + 20, y0: 132, cx1: 1020, cy1: 175, cx2: 830, cy2: 102, x1: 580, y1: 146, width: 14 },
+      { x0: -20, y0: 565, cx1: 210, cy1: 525, cx2: 490, cy2: 610, x1: 760, y1: 575, width: 18 },
+      { x0: w + 20, y0: 548, cx1: 1040, cy1: 515, cx2: 820, cy2: 602, x1: 560, y1: 582, width: 16 },
+    ];
+
+    // Tall vertical vine strands framing the shafts (kept outside shaft centers)
+    const vineXs = [48, 92, 128, 330, 362, 386, 592, 624, 648, 852, 886, 910, 1118, 1168, 1226];
+    const vines = vineXs.map((vx, i) => ({
+      x: vx,
+      topY: 66,
+      bottomY: 626,
+      phase: pseudoRandom(i + 1) * Math.PI * 2,
+      sway: 6 + pseudoRandom(i + 11) * 10,
+      width: 2 + pseudoRandom(i + 21) * 3.5,
+      hueColor: i % 3 === 0 ? "#1f6f5b" : i % 3 === 1 ? "#2b8a67" : "#1a5649",
+    }));
+
+    // Layered leaves along edges and between shafts
+    const leafColors = ["#15803d", "#0f766e", "#16a34a", "#0d9488", "#65a30d", "#115e59"];
+    const leaves = [];
+    const anchorXs = [36, 86, 120, 355, 616, 876, 1132, 1188, 1244];
+    anchorXs.forEach((ax, aIdx) => {
+      for (let j = 0; j < 6; j++) {
+        const seed = aIdx * 31 + j * 7 + 3;
+        leaves.push({
+          x: ax + (pseudoRandom(seed) - 0.5) * 44,
+          y: 105 + j * 82 + (pseudoRandom(seed + 1) - 0.5) * 34,
+          size: 18 + pseudoRandom(seed + 2) * 18,
+          angle: (pseudoRandom(seed + 3) - 0.5) * 1.4,
+          swaySpeed: 0.7 + pseudoRandom(seed + 4) * 0.9,
+          swayAmp: 0.08 + pseudoRandom(seed + 5) * 0.09,
+          phase: pseudoRandom(seed + 6) * Math.PI * 2,
+          color: leafColors[Math.floor(pseudoRandom(seed + 7) * leafColors.length)],
+        });
+      }
+    });
+
+    // Chromatic flowers tucked along canopy edges (never over nodes)
+    const flowerPalettes = [
+      { petal: "#f472b6", center: "#fde047" },
+      { petal: "#fb923c", center: "#fef08a" },
+      { petal: "#a78bfa", center: "#f9a8d4" },
+      { petal: "#38bdf8", center: "#fde68a" },
+      { petal: "#fb7185", center: "#fef9c3" },
+    ];
+    const flowers = [
+      { x: 66, y: 188, r: 9 },
+      { x: 112, y: 422, r: 10 },
+      { x: 358, y: 264, r: 8 },
+      { x: 368, y: 518, r: 9 },
+      { x: 618, y: 196, r: 9 },
+      { x: 622, y: 468, r: 8 },
+      { x: 878, y: 312, r: 10 },
+      { x: 882, y: 540, r: 9 },
+      { x: 1164, y: 214, r: 10 },
+      { x: 1218, y: 454, r: 11 },
+      { x: 1142, y: 556, r: 9 },
+    ].map((f, i) => ({
+      ...f,
+      ...flowerPalettes[i % flowerPalettes.length],
+      phase: pseudoRandom(i + 50) * Math.PI * 2,
+    }));
+
+    // Glowing sap pools beneath each shaft
+    const sapColors = ["#2dd4bf", "#facc15", "#38bdf8", "#f472b6"];
+    const sapPools = game.shafts.map((shaft, i) => ({
+      x: shaft.x + shaft.width / 2,
+      y: shaft.bottomY + 10,
+      rx: shaft.width * 0.48,
+      ry: 13,
+      color: sapColors[i % sapColors.length],
+      phase: i * 1.4,
+    }));
+
+    // Drifting spores (soft, small, non-intrusive)
+    const spores = Array.from({ length: 28 }, (_, i) => ({
+      x: pseudoRandom(i * 5 + 1) * w,
+      y: 80 + pseudoRandom(i * 5 + 2) * (h - 170),
+      r: 1.5 + pseudoRandom(i * 5 + 3) * 2.2,
+      vy: 6 + pseudoRandom(i * 5 + 4) * 10,
+      driftAmp: 10 + pseudoRandom(i * 5 + 5) * 14,
+      phase: pseudoRandom(i * 5 + 6) * Math.PI * 2,
+      alpha: 0.2 + pseudoRandom(i * 5 + 7) * 0.25,
+      color: i % 2 === 0 ? "#a7f3d0" : "#fde68a",
+    }));
+
+    // Firefly-like particles
+    const fireflies = Array.from({ length: 16 }, (_, i) => ({
+      x: pseudoRandom(i * 9 + 100) * w,
+      y: 100 + pseudoRandom(i * 9 + 101) * (h - 200),
+      r: 2 + pseudoRandom(i * 9 + 102) * 2,
+      speedX: (pseudoRandom(i * 9 + 103) - 0.5) * 16,
+      speedY: (pseudoRandom(i * 9 + 104) - 0.5) * 10,
+      phase: pseudoRandom(i * 9 + 105) * Math.PI * 2,
+      color: i % 3 === 0 ? "#bef264" : i % 3 === 1 ? "#67e8f9" : "#fcd34d",
+    }));
+
+    game.environment = { leaves, flowers, branches, vines, sapPools, spores, fireflies };
+  }
+
+  function updateJungleEnvironment(dt) {
+    const env = game.environment;
+    const w = GAME_META.virtualWidth;
+    const h = GAME_META.virtualHeight;
+
+    for (const s of env.spores) {
+      s.y -= s.vy * dt;
+      if (s.y < 74) {
+        s.y = h - 102;
+        s.x = (s.x + 173) % w;
+      }
+    }
+
+    for (const f of env.fireflies) {
+      f.x += f.speedX * dt;
+      f.y += f.speedY * dt + Math.sin(game.time * 1.4 + f.phase) * 8 * dt;
+      if (f.x < 10) f.x = w - 10;
+      if (f.x > w - 10) f.x = 10;
+      if (f.y < 82) f.y = h - 108;
+      if (f.y > h - 108) f.y = 82;
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // World Initialization
@@ -309,6 +457,8 @@
         duration: 9,
       }),
     ];
+
+    buildJungleEnvironment();
   }
 
   function resetRunState() {
@@ -573,6 +723,7 @@
 
   function update(dt) {
     game.time += dt;
+    updateJungleEnvironment(dt);
 
     if (game.state !== GAME_STATES.PLAYING) {
       return;
@@ -622,36 +773,250 @@
     ctx.closePath();
   }
 
+  function drawJungleSkyLayer() {
+    const w = GAME_META.virtualWidth;
+    const h = GAME_META.virtualHeight;
+
+    // Vivid yet controlled chromatic jungle twilight sky gradient
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#0b2230");
+    grad.addColorStop(0.32, "#123b3f");
+    grad.addColorStop(0.7, "#11332c");
+    grad.addColorStop(1, "#0a1c19");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle warm sunlit shafts filtering through the upper canopy
+    ctx.save();
+    for (let i = 0; i < 4; i++) {
+      const bx = 140 + i * 310 + Math.sin(game.time * 0.25 + i) * 18;
+      const beam = ctx.createLinearGradient(bx, 60, bx + 160, h);
+      beam.addColorStop(0, "rgba(186, 248, 224, 0.08)");
+      beam.addColorStop(0.55, "rgba(253, 224, 71, 0.03)");
+      beam.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(bx - 30, 0);
+      ctx.lineTo(bx + 110, 0);
+      ctx.lineTo(bx + 260, h);
+      ctx.lineTo(bx + 40, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawDistantFoliageLayer() {
+    const w = GAME_META.virtualWidth;
+    const h = GAME_META.virtualHeight;
+
+    ctx.save();
+    // Far teal-indigo canopy mounds
+    ctx.fillStyle = "rgba(13, 52, 54, 0.55)";
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let x = 0; x <= w; x += 160) {
+      const cy = 220 + Math.sin(x * 0.008 + 1.1) * 48;
+      ctx.quadraticCurveTo(x + 80, cy - 36, x + 160, cy + 12);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // Soft distant vertical trunks
+    ctx.fillStyle = "rgba(10, 38, 36, 0.48)";
+    const trunkXs = [24, 210, 512, 770, 1060, 1210];
+    trunkXs.forEach((tx, idx) => {
+      const tw = 22 + (idx % 2) * 14;
+      ctx.fillRect(tx, 70, tw, h - 140);
+    });
+    ctx.restore();
+  }
+
+  function drawJungleBranchesAndVinesLayer() {
+    const env = game.environment;
+
+    ctx.save();
+    // Twisting branches
+    ctx.lineCap = "round";
+    for (const b of env.branches) {
+      ctx.beginPath();
+      ctx.moveTo(b.x0, b.y0);
+      ctx.bezierCurveTo(b.cx1, b.cy1, b.cx2, b.cy2, b.x1, b.y1);
+      ctx.lineWidth = b.width;
+      ctx.strokeStyle = "#1c3329";
+      ctx.stroke();
+
+      ctx.lineWidth = Math.max(2, b.width * 0.25);
+      ctx.strokeStyle = "rgba(74, 222, 128, 0.16)";
+      ctx.stroke();
+    }
+
+    // Tall vertical vine strands with gentle sway
+    for (const v of env.vines) {
+      const swayOffset = Math.sin(game.time * 0.9 + v.phase) * v.sway;
+      ctx.beginPath();
+      ctx.moveTo(v.x, v.topY);
+      ctx.quadraticCurveTo(
+        v.x + swayOffset,
+        (v.topY + v.bottomY) * 0.5,
+        v.x + swayOffset * 0.35,
+        v.bottomY
+      );
+      ctx.lineWidth = v.width;
+      ctx.strokeStyle = v.hueColor;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawJungleLeavesAndFlowersLayer() {
+    const env = game.environment;
+
+    // Gently swaying layered leaves
+    ctx.save();
+    for (const leaf of env.leaves) {
+      const sway = Math.sin(game.time * leaf.swaySpeed + leaf.phase) * leaf.swayAmp;
+      ctx.save();
+      ctx.translate(leaf.x, leaf.y);
+      ctx.rotate(leaf.angle + sway);
+
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(leaf.size * 0.65, -leaf.size * 0.45, leaf.size, 0);
+      ctx.quadraticCurveTo(leaf.size * 0.65, leaf.size * 0.45, 0, 0);
+      ctx.fillStyle = leaf.color;
+      ctx.globalAlpha = 0.78;
+      ctx.fill();
+
+      // Leaf midrib highlight
+      ctx.beginPath();
+      ctx.moveTo(2, 0);
+      ctx.lineTo(leaf.size * 0.85, 0);
+      ctx.strokeStyle = "rgba(187, 247, 208, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Chromatic flowers tucked along canopy edges
+    for (const f of env.flowers) {
+      const pulse = 1 + 0.08 * Math.sin(game.time * 2.1 + f.phase);
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.scale(pulse, pulse);
+
+      for (let p = 0; p < 5; p++) {
+        const a = (p / 5) * Math.PI * 2 + f.phase * 0.2;
+        ctx.beginPath();
+        ctx.ellipse(
+          Math.cos(a) * f.r * 0.68,
+          Math.sin(a) * f.r * 0.68,
+          f.r * 0.52,
+          f.r * 0.32,
+          a,
+          0,
+          Math.PI * 2
+        );
+        ctx.fillStyle = f.petal;
+        ctx.globalAlpha = 0.85;
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(0, 0, f.r * 0.32, 0, Math.PI * 2);
+      ctx.fillStyle = f.center;
+      ctx.globalAlpha = 0.95;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawSapPoolsLayer() {
+    ctx.save();
+    for (const pool of game.environment.sapPools) {
+      const glowPulse = 0.24 + 0.08 * Math.sin(game.time * 2.0 + pool.phase);
+
+      // Soft ambient glow beneath shaft
+      const grad = ctx.createRadialGradient(pool.x, pool.y, 4, pool.x, pool.y, pool.rx * 1.15);
+      grad.addColorStop(0, pool.color);
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.globalAlpha = glowPulse;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(pool.x, pool.y, pool.rx * 1.15, pool.ry * 2.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pool surface ellipse
+      ctx.globalAlpha = 0.65;
+      ctx.fillStyle = pool.color;
+      ctx.beginPath();
+      ctx.ellipse(pool.x, pool.y, pool.rx * 0.85, pool.ry * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle inner shimmer ring
+      ctx.globalAlpha = 0.45;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(
+        pool.x,
+        pool.y - 1,
+        pool.rx * (0.48 + 0.08 * Math.sin(game.time * 2.5 + pool.phase)),
+        pool.ry * 0.32,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawAtmosphereParticlesLayer() {
+    const env = game.environment;
+    ctx.save();
+
+    // Soft drifting spores
+    for (const s of env.spores) {
+      const sx = s.x + Math.sin(game.time * 0.9 + s.phase) * s.driftAmp;
+      ctx.beginPath();
+      ctx.arc(sx, s.y, s.r, 0, Math.PI * 2);
+      ctx.fillStyle = s.color;
+      ctx.globalAlpha = s.alpha;
+      ctx.fill();
+    }
+
+    // Warm firefly-like particles
+    for (const f of env.fireflies) {
+      const twinkle = 0.3 + 0.45 * (0.5 + 0.5 * Math.sin(game.time * 3.2 + f.phase));
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r * 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = f.color;
+      ctx.globalAlpha = twinkle * 0.28;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.globalAlpha = twinkle;
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
   function drawBackground() {
     const w = GAME_META.virtualWidth;
     const h = GAME_META.virtualHeight;
 
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#0b141a");
-    grad.addColorStop(0.5, "#102026");
-    grad.addColorStop(1, "#091014");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    drawJungleSkyLayer();
+    drawDistantFoliageLayer();
+    drawJungleBranchesAndVinesLayer();
+    drawJungleLeavesAndFlowersLayer();
+    drawSapPoolsLayer();
 
-    // Subtle atmospheric grid
-    ctx.save();
-    ctx.strokeStyle = "rgba(148, 197, 192, 0.045)";
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= w; x += 64) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= h; y += 64) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Subtle active pigment aura
+    // Subtle active pigment aura for readable gameplay mood
     const pigment = PIGMENT_STATES[game.activePigmentId];
     const aura = ctx.createRadialGradient(w * 0.5, h * 0.48, 40, w * 0.5, h * 0.48, 560);
     aura.addColorStop(0, pigment.bgTint);
@@ -1019,6 +1384,7 @@
         break;
       case GAME_STATES.PLAYING:
         drawWorld();
+        drawAtmosphereParticlesLayer();
         drawHud();
         break;
       case GAME_STATES.PAUSED:
